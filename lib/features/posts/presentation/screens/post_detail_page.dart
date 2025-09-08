@@ -9,6 +9,7 @@ import 'package:my_breach_app/features/posts/models/post_entity.dart';
 import 'package:my_breach_app/features/posts/presentation/screens/_left_nav.dart';
 import 'package:my_breach_app/features/posts/presentation/screens/_streams_panel.dart';
 import 'package:go_router/go_router.dart';
+import 'dart:async';
 
 class PostDetailPage extends ConsumerStatefulWidget {
   final String postId;
@@ -20,14 +21,63 @@ class PostDetailPage extends ConsumerStatefulWidget {
 
 class _PostDetailPageState extends ConsumerState<PostDetailPage> {
   final PostsApi _api = PostsApi();
-  final _ws = WebsocketService();
+  final WebsocketService _ws = WebsocketService();
+
+  late Future<PostEntity?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+    final auth = ref.read(authProvider);
+    if (auth.isAuthenticated) {
+      // kick off connect (non-blocking)
+      _ws.connect();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PostDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.postId != widget.postId) {
+      setState(() {
+        _future = _load();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    // If this page created a dedicated connection you can disconnect here.
+    // If using a shared provider connection, don't disconnect.
+    try {
+      _ws.disconnect();
+    } catch (_) {}
+    super.dispose();
+  }
 
   Future<PostEntity?> _load() async {
-    return _api.fetchPostById(widget.postId);
+    // Primary: try fetch by id
+    try {
+      final byId = await _api.fetchPostById(widget.postId);
+      return byId;
+    } catch (e) {
+      // fallback: fetch a batch and try to find it by id (defensive)
+      try {
+        final all = await _api.fetchPosts(limit: 200);
+        final matches =
+            all.where((x) => x.id.toString() == widget.postId).toList();
+        if (matches.isNotEmpty) return matches.first;
+        return null;
+      } catch (_) {
+        // rethrow original error if fallback fails
+        rethrow;
+      }
+    }
   }
 
   String _extractErrorMessage(Object e) {
-    if (e is DioError) {
+    if (e is DioException) {
       final resp = e.response;
       if (resp != null && resp.data != null) {
         final data = resp.data;
@@ -43,26 +93,14 @@ class _PostDetailPageState extends ConsumerState<PostDetailPage> {
     return e.toString();
   }
 
-  @override
-  void initState() {
-    super.initState();
-    final auth = ref.read(authProvider);
-    if (auth.isAuthenticated) {
-      _ws.connect();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ws.disconnect();
-    super.dispose();
-  }
-
   Widget _imageWidget(String? url) {
     if (url == null || url.isEmpty) return const SizedBox();
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: Image.network(url, fit: BoxFit.cover, width: double.infinity, errorBuilder: (_, __, ___) => const SizedBox()),
+      child: Image.network(url,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          errorBuilder: (_, __, ___) => const SizedBox()),
     );
   }
 
@@ -73,18 +111,23 @@ class _PostDetailPageState extends ConsumerState<PostDetailPage> {
 
     return Scaffold(
       appBar: isWide ? null : AppBar(title: const Text('Post')),
-      drawer: isWide ? null : Drawer(child: LeftNav(onNavigate: (path) {
-        Navigator.of(context).pop();
-        context.go(path);
-      }, onLogout: () async {
-        await ref.read(authProvider.notifier).logout();
-        Navigator.of(context).pop();
-        context.go('/login');
-      })),
+      drawer: isWide
+          ? null
+          : Drawer(
+              child: LeftNav(onNavigate: (path) {
+              Navigator.of(context).pop();
+              context.go(path);
+            }, onLogout: () async {
+              await ref.read(authProvider.notifier).logout();
+              Navigator.of(context).pop();
+              context.go('/login');
+            })),
       body: FutureBuilder<PostEntity?>(
-        future: _load(),
+        future: _future,
         builder: (context, snap) {
-          if (snap.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
           if (snap.hasError) {
             final msg = _extractErrorMessage(snap.error!);
             return Center(child: Text('Error: $msg'));
@@ -98,18 +141,30 @@ class _PostDetailPageState extends ConsumerState<PostDetailPage> {
           if (isWide) {
             return Row(
               children: [
-                SizedBox(width: 220, child: LeftNav(onNavigate: (p) => context.go(p), onLogout: () async { await ref.read(authProvider.notifier).logout(); context.go('/login'); })),
+                SizedBox(
+                  width: 220,
+                  child: LeftNav(
+                      onNavigate: (p) => context.go(p),
+                      onLogout: () async {
+                        await ref.read(authProvider.notifier).logout();
+                        context.go('/login');
+                      }),
+                ),
                 Expanded(
                   flex: 2,
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(title, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 12),
-                      _imageWidget(post.imageUrl),
-                      const SizedBox(height: 12),
-                      Text(body),
-                    ]),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(title,
+                              style: const TextStyle(
+                                  fontSize: 28, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 12),
+                          _imageWidget(post.imageUrl),
+                          const SizedBox(height: 12),
+                          Text(body),
+                        ]),
                   ),
                 ),
                 SizedBox(width: 320, child: StreamsPanel(ws: _ws)),
@@ -118,13 +173,17 @@ class _PostDetailPageState extends ConsumerState<PostDetailPage> {
           } else {
             return SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 12),
-                _imageWidget(post.imageUrl),
-                const SizedBox(height: 12),
-                Text(body),
-              ]),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: const TextStyle(
+                            fontSize: 22, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    _imageWidget(post.imageUrl),
+                    const SizedBox(height: 12),
+                    Text(body),
+                  ]),
             );
           }
         },

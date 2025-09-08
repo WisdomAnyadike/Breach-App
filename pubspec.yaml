@@ -57,5 +57,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/images/hero_beaver.png
+    - assets/images/logo_small.png
 
 
